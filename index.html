@@ -2605,6 +2605,7 @@ function wakeWardAudio(){
    const samples=wardNoise.getChannelData(0);let previous=0;
    for(let i=0;i<samples.length;i++){previous=previous*.44+(Math.random()*2-1)*.56;samples[i]=previous;}}
   if(wardAudio.state==='suspended')wardAudio.resume().catch(()=>{});
+  wakeWardScore();
  }catch{}
 }
 const sounds={boot:[.11,350,95,.087],hatch:[.16,720,95,.13],plant:[.095,540,160,.040],bite:[.15,1300,270,.11],tear:[.33,1650,184,.14],impact:[.19,890,120,.16],bone:[.115,2500,510,.13],cast:[.16,620,1730,.075]};
@@ -2618,7 +2619,100 @@ function tissueSound(name,volume=1){
  noise.connect(filter);filter.connect(gain);gain.connect(wardAudio.destination);noise.start(now);noise.stop(now+duration+.01);
  noise.onended=()=>{noise.disconnect();filter.disconnect();gain.disconnect();};
 }
-function toggleWardAudio(){soundMuted=!soundMuted;try{localStorage.setItem('mouth-culture.quiet',soundMuted?'1':'0');}catch{}if(!soundMuted)wakeWardAudio();}
+function toggleWardAudio(){soundMuted=!soundMuted;try{localStorage.setItem('mouth-culture.quiet',soundMuted?'1':'0');}catch{}if(soundMuted)stopWardScore();else wakeWardAudio();}
+
+// Original analog-horror score. The same user gesture that unlocks Foley starts it.
+// One scheduler carries a quiet melody while proximity and strain add pulse and grit.
+let wardScoreTimer=0,wardScoreBus=null,wardScoreNext=0,wardScoreStep=0,wardScoreAudible=false;
+const scoreRoots=[38,39,36,33,38,41,36,33]; // D, Eb, C, A, D, F, C, A
+const scoreVoices=[[50,53,57,64],[51,55,58,65],[48,52,55,62],[45,48,52,59],
+ [50,53,57,64],[53,57,60,67],[48,52,55,62],[45,48,52,58]];
+const scoreLead={2:62,5:57,9:65,12:64,15:60,18:62,22:69,25:67,30:63,
+ 34:62,37:57,41:65,44:67,47:69,50:72,54:69,58:65,61:63};
+const scoreHz=midi=>440*Math.pow(2,(midi-69)/12);
+function scoreTone(midi,at,duration,level,wave='triangle',cutoff=1200,detune=0){
+ const ctx=wardAudio,osc=ctx.createOscillator(),gain=ctx.createGain(),filter=ctx.createBiquadFilter();
+ osc.type=wave;osc.frequency.setValueAtTime(scoreHz(midi),at);osc.detune.value=detune;
+ filter.type='lowpass';filter.frequency.value=cutoff;filter.Q.value=.48;
+ gain.gain.setValueAtTime(.0001,at);gain.gain.exponentialRampToValueAtTime(level,at+.035);
+ gain.gain.setValueAtTime(level*.72,at+Math.max(.05,duration*.55));
+ gain.gain.exponentialRampToValueAtTime(.0001,at+duration);
+ osc.connect(filter);filter.connect(gain);gain.connect(wardScoreBus);
+ osc.start(at);osc.stop(at+duration+.02);
+ osc.onended=()=>{osc.disconnect();filter.disconnect();gain.disconnect();};
+}
+function scoreKick(at,level){
+ const ctx=wardAudio,osc=ctx.createOscillator(),gain=ctx.createGain();osc.type='sine';
+ osc.frequency.setValueAtTime(116,at);osc.frequency.exponentialRampToValueAtTime(43,at+.21);
+ gain.gain.setValueAtTime(level,at);gain.gain.exponentialRampToValueAtTime(.0001,at+.23);
+ osc.connect(gain);gain.connect(wardScoreBus);osc.start(at);osc.stop(at+.24);
+ osc.onended=()=>{osc.disconnect();gain.disconnect();};
+}
+function scoreHiss(at,level,cutoff=3800){
+ const ctx=wardAudio,src=ctx.createBufferSource(),filter=ctx.createBiquadFilter(),gain=ctx.createGain();
+ src.buffer=wardNoise;filter.type='highpass';filter.frequency.value=cutoff;
+ gain.gain.setValueAtTime(level,at);gain.gain.exponentialRampToValueAtTime(.0001,at+.105);
+ src.connect(filter);filter.connect(gain);gain.connect(wardScoreBus);src.start(at);src.stop(at+.12);
+ src.onended=()=>{src.disconnect();filter.disconnect();gain.disconnect();};
+}
+function scorePressure(){
+ if(!g?.p)return 0;
+ const p=g.p,r=pr();let danger=0;
+ for(const e of g.npcs){
+  if(e.gone||e.k==='cell'||e.k==='husk'||e.r<r*.90)continue;
+  const d=Math.hypot(e.x-p.x,e.y-p.y);
+  danger=Math.max(danger,Math.max(0,1-d/210));
+ }
+ return Math.min(1,Math.max(danger,patient(p).strain/125,patient(p).surge?1:0));
+}
+function scoreBeat(at,step,pressure){
+ const slot=step%64,bar=Math.floor(slot/8),eighth=slot%8,root=scoreRoots[bar];
+ if(eighth===0){
+  // Slow detuned chord, then a distant pulse where a heartbeat would sit.
+  for(const midi of scoreVoices[bar]){
+   scoreTone(midi,at,2.65,.033,'sawtooth',620,-4);
+   scoreTone(midi,at,2.65,.028,'sawtooth',620,5);
+  }
+  scoreKick(at,.12+pressure*.035);
+ }
+ if(eighth===4)scoreKick(at,.068+pressure*.055);
+ if(eighth===0||eighth===3||eighth===6){
+  scoreTone(root,at,.34,.13,'triangle',340);
+  scoreTone(root+12,at,.22,.037,'sawtooth',420,-3);
+ }
+ if(Object.hasOwn(scoreLead,slot)){
+  const note=scoreLead[slot];
+  scoreTone(note,at,.60,.067,'triangle',1650);
+  scoreTone(note+12,at,.44,.016,'sine',2100,7);
+ }
+ if(pressure>.3){
+  if(eighth%2===1)scoreTone(root+24,at,.14,.018+pressure*.025,'square',690);
+  if(eighth===2||eighth===6)scoreHiss(at,.016+pressure*.023);
+ }
+ if(pressure>.78&&eighth===7)scoreTone(root+13,at,.26,.032,'sawtooth',880);
+}
+function tickWardScore(){
+ if(!wardAudio||wardAudio.state!=='running'||!wardScoreBus)return;
+ const now=wardAudio.currentTime;
+ if(soundMuted||mode!=='play'){
+  if(wardScoreAudible){wardScoreBus.gain.setTargetAtTime(0,now,.045);wardScoreAudible=false;}
+  wardScoreNext=0;return;
+ }
+ if(!wardScoreAudible){wardScoreBus.gain.setTargetAtTime(.24,now,.10);wardScoreAudible=true;}
+ if(!wardScoreNext||wardScoreNext<now-.4)wardScoreNext=now+.045;
+ const stepTime=60/92/2;
+ while(wardScoreNext<now+.19){scoreBeat(wardScoreNext,wardScoreStep++,scorePressure());wardScoreNext+=stepTime;}
+}
+function wakeWardScore(){
+ if(!wardAudio||wardScoreTimer)return;
+ if(!wardScoreBus){wardScoreBus=wardAudio.createGain();wardScoreBus.gain.value=0;wardScoreBus.connect(wardAudio.destination);}
+ wardScoreNext=0;wardScoreTimer=window.setInterval(tickWardScore,72);tickWardScore();
+}
+function stopWardScore(){
+ if(wardScoreTimer){window.clearInterval(wardScoreTimer);wardScoreTimer=0;}
+ if(wardAudio&&wardScoreBus)wardScoreBus.gain.setTargetAtTime(0,wardAudio.currentTime,.025);
+ wardScoreAudible=false;wardScoreNext=0;
+}
 
 // These pins are the drawing contract for both wild animals and attached organs.
 // A family owns one oscillator. Cast, impact, burst and lure affect only its pins.
@@ -5296,6 +5390,46 @@ const drawHabitat = (() => {
   };
 })();
 
+// Optional service loops outside the three-station escape route.
+// Each pocket has a readable landmark, a dominant donor and a counter-hunter.
+const wardSectors=[
+ {x:-930,y:-520,code:'04',name:'OSSUARY',donor:'bone',hunter:'jaw',ink:'#bea7a1'},
+ {x:-1190,y:630,code:'05',name:'GLASS SUMP',donor:'cilia',hunter:'hook',ink:'#a5c6b6'},
+ {x:330,y:850,code:'06',name:'BROOD LUNG',donor:'lure',hunter:'jaw',ink:'#d1a494'},
+ {x:1300,y:-650,code:'07',name:'FEEDING THROAT',donor:'hook',hunter:'cilia',ink:'#c3a3ad'},
+ {x:1410,y:700,code:'08',name:'REJECT PIT',donor:'jaw',hunter:'bone',ink:'#d4a7a2'}
+];
+function populateWardSectors(add){
+ for(const s of wardSectors){
+  for(const [i,a] of [0,1.55,3.15,4.70].entries()){
+   g.walls.push({x:s.x+Math.cos(a)*92,y:s.y+Math.sin(a)*68,r:i===1?27:33,broken:false});
+  }
+  for(let i=0;i<4;i++)add('cell',s.x-30+(i%2)*56,s.y-22+Math.floor(i/2)*44,1);
+  add(s.donor,s.x-30,s.y+4,1);
+  add(s.donor,s.x+23,s.y-27,2);
+  add(s.hunter,s.x+66,s.y+23,1);
+ }
+}
+function drawWardSectors(ctx,view,time){
+ ctx.save();ctx.imageSmoothingEnabled=false;
+ for(const s of wardSectors){
+  if(s.x+145<view.left||s.x-145>view.right||s.y+125<view.top||s.y-125>view.bottom)continue;
+  ctx.fillStyle='#211d29';ctx.beginPath();ctx.ellipse(s.x,s.y,75,49,0,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle='#744b57';ctx.lineWidth=4;ctx.beginPath();ctx.ellipse(s.x,s.y,77,50,0,0,Math.PI*2);ctx.stroke();
+  ctx.strokeStyle='#a16b72';ctx.lineWidth=1;ctx.beginPath();ctx.ellipse(s.x,s.y,69,43,0,0,Math.PI*2);ctx.stroke();
+  for(let i=0;i<7;i++){
+   const a=i*Math.PI*2/7,rx=s.x+Math.cos(a)*47,ry=s.y+Math.sin(a)*30;
+   ctx.strokeStyle=i%2?'#503844':'#8c505d';ctx.lineWidth=3;
+   ctx.beginPath();ctx.moveTo(s.x+Math.cos(a)*20,s.y+Math.sin(a)*12);
+   ctx.quadraticCurveTo(rx+Math.sin(time*.7+i)*2,ry,rx+Math.cos(a)*13,ry+Math.sin(a)*9);ctx.stroke();
+  }
+  ctx.fillStyle='#17242a';ctx.fillRect(s.x-72,s.y-78,144,21);
+  ctx.fillStyle=s.ink;ctx.font='bold 8px monospace';ctx.fillText(s.code+' / '+s.name,s.x-63,s.y-64);
+  ctx.fillStyle='#bb6b76';ctx.fillRect(s.x-70,s.y-75,2,15);
+ }
+ ctx.restore();
+}
+
 // The edge of the swimmable world. Coordinates on each face run clockwise,
 // with the tissue outside the collision line at local y < 0.
 function drawFleshBoundary(ctx,view,worldWidth,worldHeight,time){
@@ -5635,7 +5769,7 @@ const MIX={
  many:['The Many',[],'Fuse your organs into an enormous asymmetrical body. An apex hunter enters the culture.']
 };
 const COST=[2,10,22], DNA=[1,5,10], ALL=[...K.flatMap(k=>[1,2,3].map(i=>k+i)),...Object.keys(MIX)];
-const W=2700,H=1800, BASE={cell:3.8,cilia:6.4,hook:15,lure:8.5,bone:10.3,jaw:13,apex:36,husk:9};
+const W=3600,H=2400, BASE={cell:3.8,cilia:6.4,hook:15,lure:8.5,bone:10.3,jaw:13,apex:36,husk:9};
 let g,mode='home',selection='hook1',plateKind='jaw',cam={x:0,y:0,z:1},pointer={x:.68,y:.5},keys=new Set(),held=false,fx=[],noticeTime=0,readyBefore=false,imported=null,origin='home',dbest=0,saveWarned=false;
 const STORE='mouth-culture.v1',BEST='mouth-culture.peak';
 try{dbest=Number(localStorage.getItem(BEST))||0}catch{}
@@ -5645,12 +5779,13 @@ function creature(k,x,y,v=1,r=null){let radius=r||BASE[k]*(1+(v-1)*.64)*(.92+ran
 function fresh(replay=false){let seed=(Date.now()^Math.floor(Math.random()*1e8))>>>0;
  g={version:1,seed,rng:seed,next:1,t:0,npcs:[],walls:[],ropes:[],shards:[],intro:0,opening:0,victim:0,spawn:0,kills:0,apex:0,best:dbest,pin:'',dead:'',p:{x:0,y:0,a:0,vx:0,vy:0,mass:6,bank:0,peak:6,hp:100,energy:100,owned:[],diet:newDiet(),dna:Object.fromEntries(K.map(k=>[k,0])),variants:Object.fromEntries(K.map(k=>[k,0])),bite:0,reel:0,burst:0,recharge:0,charges:1,spines:0,still:0,hookAge:9,corpseCd:0,guard:0}};
  for(let i=-4;i<=4;i++){if(i!==0)g.walls.push({x:74+(Math.abs(i)>1?Math.sin(i)*9:0),y:Math.sign(i)*(55+(Math.abs(i)-1)*75),r:41,broken:false})}
- for(let i=0;i<47;i++){let x=(rand()-.5)*W,y=(rand()-.5)*H;if(Math.abs(x)>280||Math.abs(y)>260)g.walls.push({x,y,r:17+rand()*36,broken:false})}
+ for(let i=0;i<70;i++){let x=(rand()-.5)*W,y=(rand()-.5)*H;if(Math.abs(x)>280||Math.abs(y)>260)g.walls.push({x,y,r:17+rand()*36,broken:false})}
  function add(k,x,y,v,r){let e=creature(k,x,y,v,r);g.npcs.push(e);return e}
  g.opening=add('hook',-64,-24,1,15).id;g.victim=add('cell',39,-11,1,4).id;
  for(let i=0;i<15;i++)add('cell',98+(i%6)*10,Math.floor(i/6)*12-18);
  add('cilia',128,1,1,5.2);add('lure',182,32,1,7);add('bone',270,-80);add('jaw',-165,76);
- for(let i=0;i<144;i++){let x=(rand()-.5)*(W-50),y=(rand()-.5)*(H-50);if(hypot(x,y)<245)continue;add(i%3===0?'cell':K[i%5],x,y,1+i%3)}
+ populateWardSectors(add);
+ for(let i=0;i<92;i++){let x=(rand()-.5)*(W-50),y=(rand()-.5)*(H-50);if(hypot(x,y)<245)continue;add(i%3===0?'cell':K[i%5],x,y,1+i%3).ambient=true}
  g.walls=g.walls.filter(w=>Math.abs(w.x-74)<=10||stations.every(s=>Math.hypot(w.x-s.x,w.y-s.y)>w.r+64));if(replay===true)startFloodAtGrate();cam={x:0,y:0,z:1};fx=[];clots.length=0;readyBefore=false;startPlay();autosave()}
 const owned=id=>g.p.owned.includes(id),lv=k=>[3,2,1].find(i=>owned(k+i))||0;
 function pr(){return 3.1+Math.sqrt(g.p.mass)*1.94+(owned('many')?6:0)}
@@ -5827,7 +5962,13 @@ function tick(dt){rememberWardPose();let p=g.p;g.t+=dt;ageClots(dt);g.intro+=dt;
  }
  g.shards=g.shards.filter(s=>s.life>0);stepPatient(dt);if(mode==='escaped')return;if(held||owned('angler')&&lit)bite();moveSkeleton(p,pr(),motionOf(p).heading,dt,g.walls);g.npcs=g.npcs.filter(e=>!e.gone);g.ropes=g.ropes.filter(q=>(!q.from||g.npcs.some(e=>e.id===q.from))&&(q.to<=0||g.npcs.some(e=>e.id===q.to)));
  if((g.spawn+=dt)>1.1){g.spawn=0;
- if(g.t<160&&g.npcs.length<150&&g.npcs.filter(e=>e.k==='cell'&&hypot(e.x-128,e.y)<58).length<11){g.npcs.push(creature('cell',112+rand()*32,(rand()-.5)*22))}if(g.npcs.length<160){let k=rand()<.4?'cell':K[Math.floor(rand()*5)],v=k==='cell'?1:1+Math.floor(rand()*3),a=rand()*TAU,d=210+rand()*290;g.npcs.push(creature(k,clamp(p.x+Math.cos(a)*d,-W/2+50,W/2-50),clamp(p.y+Math.sin(a)*d,-H/2+50,H/2-50),v))}}
+  let retired=0;g.npcs=g.npcs.filter(e=>{
+   if(retired>=4||!e.ambient||hypot(e.x-p.x,e.y-p.y)<850||g.ropes.some(q=>q.from===e.id||q.to===e.id))return true;
+   retired++;return false;
+  });
+  if(g.t<160&&g.npcs.length<150&&g.npcs.filter(e=>e.k==='cell'&&hypot(e.x-128,e.y)<58).length<11){g.npcs.push(creature('cell',112+rand()*32,(rand()-.5)*22))}
+  for(let i=0;i<2&&g.npcs.length<160;i++){let k=rand()<.4?'cell':K[Math.floor(rand()*5)],v=k==='cell'?1:1+Math.floor(rand()*3),a=rand()*TAU,d=210+rand()*290,e=creature(k,clamp(p.x+Math.cos(a)*d,-W/2+50,W/2-50),clamp(p.y+Math.sin(a)*d,-H/2+50,H/2-50),v);e.ambient=true;g.npcs.push(e)}
+ }
  for(const f of fx){f.t-=dt;f.x+=f.vx*dt;f.y+=f.vy*dt;f.vx*=.97;f.vy*=.97}fx=fx.filter(f=>f.t>0);
  if(g.pin){let ready=status(g.pin)==='Affordable';if(ready&&!readyBefore&&noticeTime<performance.now())toast(title(g.pin)+' ready · press Tab');readyBefore=ready}
 }
@@ -5930,7 +6071,7 @@ function renderField(dt,alpha=1){
  const worldZoom=cam.z/detail,tx=Math.round(width/2-cam.x*worldZoom),ty=Math.round(height/2-cam.y*worldZoom);
  ctx.imageSmoothingEnabled=false;ctx.setTransform(worldZoom,0,0,worldZoom,tx,ty);
  const view={left:cam.x-width/2/worldZoom,right:cam.x+width/2/worldZoom,top:cam.y-height/2/worldZoom,bottom:cam.y+height/2/worldZoom,zoom:worldZoom};
- drawHabitat(ctx,view,g.seed,g.t,g.walls);drawAnnex(ctx,view,g,g.t);
+ drawHabitat(ctx,view,g.seed,g.t,g.walls);drawWardSectors(ctx,view,g.t);drawAnnex(ctx,view,g,g.t);
  const visible=(x,y,pad)=>x>view.left-pad&&x<view.right+pad&&y>view.top-pad&&y<view.bottom+pad;
  drawFleshBoundary(ctx,view,W,H,g.t);drawClots(ctx,view,g.t);
  if(detail>1){
