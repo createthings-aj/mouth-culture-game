@@ -4489,7 +4489,9 @@ const wardMaterials={"hook":{"w":216,"h":104,"ink":[0,14665656,13808291,13542551
 // Texture coordinates refer to the six transparent, palette-indexed tissue plates.
 // Socket locations, teeth and toes travel with the surrounding skin.
 const wardSize=136;
-const wardWidths={hook:96,cilia:83,jaw:89,lure:74,bone:88,apex:96};
+// With each species' display multiplier, these widths land on one native ink pitch.
+// They change sampling density, while the inverse display scale keeps silhouette size.
+const wardWidths={hook:96,cilia:83,jaw:89,lure:83,bone:83,apex:96};
 const wardEyes={
  cilia:[[.736,.513,.165,.14,-.24],[.294,.298,.092,.096,-.5],[.287,.650,.093,.084,.26]],
  jaw:[[.353,.217,.040,.058,-.29]],lure:[[.858,.209,.050,.058,0]],
@@ -4902,7 +4904,10 @@ function startObservation(k){
  if(k==='cilia'){shown.cd=.9;add('cell',14,-17,5);}
  if(k==='lure'){add('cell',39,4,4);add('cell',31,-16,4.5);}
  if(k==='bone'){add('jaw',48,-1,18,Math.PI);add('cell',-2,8,4);}
- if(k==='jaw')add('cell',24,0,19,Math.PI);
+ if(k==='jaw'){
+  const quarry=add('cilia',24,0,19,Math.PI);
+  quarry.cd=99; // Keep the larger specimen moving while the exhibit shows the Splitjaw bite.
+ }
  return {kind:k,actors:creatures,subject:shown,time:0,ropes:[],fragments:[],finish:0};
 }
 function studyStep(s,dt){
