@@ -6303,8 +6303,9 @@ function goreShatter(snap,n){
 }
 
 // --- events ---
-function goreJolt(r,mul=1){
- const a=goreAmt();if(!a)return;
+function goreJolt(r,mul=1,shake=false){
+ const a=goreAmt();if(!a||!shake)return;   // camera shake only for Mara: kills and hits elsewhere
+                                         // jittered the view under her and broke the swim (AJ)
  // No hit-stop here (AJ): freezing the sim on every hit or kill, anywhere, made Mara stall
  // mid-turn. Only Mara's death still holds the frame (goreMaraDeath).
  if(goreLevel==='high')gore.shake=Math.min(9,Math.max(gore.shake,(1+r*.16)*mul));
@@ -6337,7 +6338,7 @@ function goreBurst(e,opt={}){
    for(let k=0;k<n;k++){const q=fresh[k];let o=null,od=1e9;for(const u of fresh){if(u===q)continue;const d=hypot(u.x-q.x,u.y-q.y);if(d<od){od=d;o=u;}}if(o)goreStrand(q,o,Math.max(4,od*gr(1.5,2.2)));}}
   if(gore.gibs.length>GORE_GIBS)gore.gibs.splice(0,gore.gibs.length-GORE_GIBS);
  }
- goreJolt(R,opt.player?2:small?.25:1);
+ goreJolt(R,2,!!opt.player);   // only Mara's own death shakes; every burst still explodes
  gore.marks.delete(e.id);
 }
 // Called when a creature dies, from any cause, before it is removed.
@@ -6374,12 +6375,12 @@ function goreHit(e,v,credit){
    gore.gibs.push({...best,x:e.x+best.ox,y:e.y+best.oy,z:e.r*.4,vx:-Math.cos(away)*40,vy:-Math.sin(away)*30,vz:60,rot:0,spin:gr(-9,9),turn:0,gulp:gore.t+.08,at:gore.t,trail:0,tore:true});goreStrand(e,gore.gibs[gore.gibs.length-1],Math.max(4,e.r*.9));}
   gore.drool=gore.t+1.6;
  }
- goreJolt(Math.min(e.r,10),.35);
+ // no camera shake on hits: they come every few frames while biting or dragging
 }
 function goreHurt(e){
  // Mara is hit: she bleeds away from whatever hit her.
  const p=g.p,a=e?Math.atan2(p.y-e.y,p.x-e.x):Math.random()*TAU;
- goreSpray(p.x,p.y,18,110,a,1.2);goreBlot(p.x,p.y+pr()*.3,2.4,a);goreJolt(10,.8);
+ goreSpray(p.x,p.y,18,110,a,1.2);goreBlot(p.x,p.y+pr()*.3,2.4,a);goreJolt(10,.8,true);
 }
 function goreMaraDeath(e){
  if(!goreAmt())return false;
