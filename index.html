@@ -6305,7 +6305,8 @@ function goreShatter(snap,n){
 // --- events ---
 function goreJolt(r,mul=1){
  const a=goreAmt();if(!a)return;
- gore.stop=Math.max(gore.stop,Math.min(.14,(.025+r*.0045)*mul));
+ // No hit-stop here (AJ): freezing the sim on every hit or kill, anywhere, made Mara stall
+ // mid-turn. Only Mara's death still holds the frame (goreMaraDeath).
  if(goreLevel==='high')gore.shake=Math.min(9,Math.max(gore.shake,(1+r*.16)*mul));
 }
 function goreSpray(x,y,count,speed,dir=null,spread=TAU,z=2){
